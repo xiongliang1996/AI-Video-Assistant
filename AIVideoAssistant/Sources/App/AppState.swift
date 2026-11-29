@@ -1472,6 +1472,102 @@ final class AppState: ObservableObject {
         notify("已恢复自动估计噪声谱")
     }
 
+    // MARK: - 音量包络
+
+    /// 编辑模式：开启后拖音频片段是在画音量包络，而不是移动片段
+    @Published var volumeEnvelopeMode = false
+    /// 拖拽中的预览。松手才写进项目——拖动期间每次写回都会重建预览合成，卡成逐帧
+    @Published var volumeDraftItemID: UUID?
+    @Published var volumeDraftPoints: [Keyframe] = []
+    /// 当前抓住的是哪个节点。新建的点不跟着水平移动，抓到的老点才跟着走
+    private var volumeDraftActiveID: UUID?
+    private var volumeDraftMovesTime = false
+
+    /// 某个片段此刻要画的包络点：拖拽中优先用草稿
+    func volumePoints(for item: TimelineItem) -> [Keyframe] {
+        if volumeDraftItemID == item.id { return volumeDraftPoints }
+        return item.properties.keyframes(for: .volume)
+    }
+
+    /// 按下。`grabbing` 是命中到的已有关键帧 id（由视图按像素距离判定）
+    func beginVolumeDraft(itemID: UUID,
+                          time: Double,
+                          volume: Double,
+                          grabbing: UUID?) {
+        guard let item = timeline.first(where: { $0.id == itemID }) else { return }
+        let clampedTime = max(0, min(time, item.duration))
+        let clampedValue = min(max(volume, 0), VolumeEnvelope.maxVolume)
+        var points = item.properties.keyframes(for: .volume)
+
+        if let grabbing, let index = points.firstIndex(where: { $0.id == grabbing }) {
+            points[index].value = clampedValue
+            volumeDraftActiveID = grabbing
+            volumeDraftMovesTime = true
+        } else {
+            points = VolumeEnvelope.upserting(points, at: clampedTime, value: clampedValue)
+            // upserting 可能复用附近的点，按时间找回来
+            volumeDraftActiveID = points.first(where: { abs($0.time - clampedTime) < 0.001 })?.id
+            volumeDraftMovesTime = false
+        }
+
+        volumeDraftItemID = itemID
+        volumeDraftPoints = points
+    }
+
+    func updateVolumeDraft(time: Double, volume: Double) {
+        guard let itemID = volumeDraftItemID,
+              let activeID = volumeDraftActiveID,
+              let index = volumeDraftPoints.firstIndex(where: { $0.id == activeID }),
+              let item = timeline.first(where: { $0.id == itemID }) else { return }
+
+        volumeDraftPoints[index].value = min(max(volume, 0), VolumeEnvelope.maxVolume)
+        if volumeDraftMovesTime {
+            volumeDraftPoints[index].time = max(0, min(time, item.duration))
+            volumeDraftPoints.sort { $0.time < $1.time }
+        }
+    }
+
+    func commitVolumeDraft() {
+        defer {
+            volumeDraftItemID = nil
+            volumeDraftPoints = []
+            volumeDraftActiveID = nil
+            volumeDraftMovesTime = false
+        }
+        guard let itemID = volumeDraftItemID,
+              var item = timeline.first(where: { $0.id == itemID }) else { return }
+        let points = volumeDraftPoints
+        guard points != item.properties.keyframes(for: .volume) else { return }
+        item.properties.setKeyframes(points, for: .volume)
+        updateItem(item, recordUndo: true)
+        notify("音量包络：\(points.count) 个节点")
+    }
+
+    func cancelVolumeDraft() {
+        volumeDraftItemID = nil
+        volumeDraftPoints = []
+        volumeDraftActiveID = nil
+        volumeDraftMovesTime = false
+    }
+
+    /// 双击某个节点删掉它
+    func removeVolumePoint(itemID: UUID, at time: Double) {
+        guard var item = timeline.first(where: { $0.id == itemID }) else { return }
+        let points = item.properties.keyframes(for: .volume)
+        guard let remaining = VolumeEnvelope.removing(points, near: time) else { return }
+        item.properties.setKeyframes(remaining, for: .volume)
+        updateItem(item, recordUndo: true)
+        notify(remaining.isEmpty ? "音量包络已清空" : "删掉一个节点，剩 \(remaining.count) 个")
+    }
+
+    func clearVolumeEnvelope(itemID: UUID) {
+        guard var item = timeline.first(where: { $0.id == itemID }) else { return }
+        guard !item.properties.keyframes(for: .volume).isEmpty else { return }
+        item.properties.setKeyframes([], for: .volume)
+        updateItem(item, recordUndo: true)
+        notify("音量包络已清空")
+    }
+
     /// 把当前设置存成自定义预设，返回最终用的名字（重名会自动加序号）。
     /// `includeAudio` 为真时连均衡 / 降噪 / 压缩 / 响度一起存进去
     @discardableResult

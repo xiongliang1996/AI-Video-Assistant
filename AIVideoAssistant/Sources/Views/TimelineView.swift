@@ -35,6 +35,8 @@ struct TimelineView: View {
     private let trackHeight: CGFloat = 46
     private let headWidth: CGFloat = 78
     private let minClipDuration: Double = 0.2
+    /// 片段内容区高度，和 `ClipView` 里的 `.frame(height:)` 一致
+    private let clipContentHeight: CGFloat = 36
 
     private var pps: CGFloat { basePPS * appState.timelineZoom }
 
@@ -189,6 +191,13 @@ struct TimelineView: View {
                 .help("把所有转场片段吸附成相邻（⌘⇧T）")
 
             Rectangle().fill(Theme.line2).frame(width: 1, height: 14)
+
+            Button {
+                appState.volumeEnvelopeMode.toggle()
+                if !appState.volumeEnvelopeMode { appState.cancelVolumeDraft() }
+            } label: { Image(systemName: "waveform.path.ecg") }
+                .buttonStyle(IconButtonStyle(active: appState.volumeEnvelopeMode, size: 24))
+                .help("音量包络：在音频片段上拖出音量曲线，再点一次退出")
 
             Button {
                 appState.removeSelectedItem()
@@ -361,6 +370,42 @@ struct TimelineView: View {
                             copy.properties.fadeIn = 0
                             copy.properties.fadeOut = 0
                             appState.updateItem(copy)
+                        },
+                        envelopeEditing: appState.volumeEnvelopeMode,
+                        envelopePoints: appState.volumePoints(for: item),
+                        onEnvelopeBegin: { point in
+                            let points = appState.volumePoints(for: item)
+                            let handles = VolumeEnvelope.handlePoints(points,
+                                                                      duration: item.duration,
+                                                                      width: width,
+                                                                      height: clipContentHeight)
+                            // 按**像素**距离判定抓取，不用时间容差：
+                            // 时间容差在窄片段上等于几十像素，抓不准
+                            let grabbing = handles
+                                .map { ($0.id, hypot($0.point.x - point.x, $0.point.y - point.y)) }
+                                .min { $0.1 < $1.1 }
+                                .flatMap { $0.1 <= 9 ? $0.0 : nil }
+                            appState.beginVolumeDraft(
+                                itemID: item.id,
+                                time: VolumeEnvelope.time(forX: point.x, width: width,
+                                                          duration: item.duration),
+                                volume: VolumeEnvelope.snapped(
+                                    VolumeEnvelope.volume(forY: point.y, height: clipContentHeight)
+                                ),
+                                grabbing: grabbing
+                            )
+                        },
+                        onEnvelopeMove: { point in
+                            appState.updateVolumeDraft(
+                                time: VolumeEnvelope.time(forX: point.x, width: width,
+                                                          duration: item.duration),
+                                volume: VolumeEnvelope.snapped(
+                                    VolumeEnvelope.volume(forY: point.y, height: clipContentHeight)
+                                )
+                            )
+                        },
+                        onEnvelopeEnd: {
+                            appState.commitVolumeDraft()
                         })
             .offset(x: CGFloat(item.startTime) * pps)
             .zIndex(appState.selectedItemIDs.contains(item.id) ? 2 : 1)
@@ -942,7 +987,26 @@ struct ClipView: View {
     var onTransitionDrag: (CGSize, Bool) -> Void = { _, _ in }
     var onClearFade: () -> Void = {}
 
+    // MARK: 音量包络
+    /// 编辑模式：拖片段是画音量包络，不是移动片段
+    var envelopeEditing: Bool = false
+    /// 此刻要画的包络点（拖拽中是草稿，松手后才写回片段）
+    var envelopePoints: [Keyframe] = []
+    /// 拖拽开始，参数是片段内坐标
+    var onEnvelopeBegin: (CGPoint) -> Void = { _ in }
+    var onEnvelopeMove: (CGPoint) -> Void = { _ in }
+    var onEnvelopeEnd: () -> Void = {}
+    /// 双击节点删除
+    var onEnvelopeRemove: (CGPoint) -> Void = { _ in }
+
     @State private var hovering = false
+    /// 包络拖拽中显示的百分比气泡
+    @State private var envelopeHint: String?
+    /// 手势是否已经开了头（DragGesture 第一帧才知道起点，之后不再重复 begin）
+    @State private var envelopeDragging = false
+
+    /// 片段内容区高度，和 `.frame(height:)` 保持一致
+    private let clipContentHeight: CGFloat = 36
 
     /// 波形桶数随宽度变化，按 8 的倍数取整，减少缓存碎片
     private var waveBuckets: Int {
@@ -999,6 +1063,74 @@ struct ClipView: View {
         .allowsHitTesting(false)
     }
 
+    // MARK: 音量包络
+
+    /// 包络线 + 节点。线用「深底 + 亮芯」两道描边，
+    /// 波形本身是浅色，单道白线压上去会糊成一片
+    private var envelopeOverlay: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let line = VolumeEnvelope.polyline(points: envelopePoints,
+                                               baseVolume: item.properties.volume,
+                                               duration: item.duration,
+                                               width: w, height: h)
+            let handles = VolumeEnvelope.handlePoints(envelopePoints,
+                                                      duration: item.duration,
+                                                      width: w, height: h)
+            ZStack(alignment: .topLeading) {
+                if line.count > 1 {
+                    envelopePath(line)
+                        .stroke(Color.black.opacity(0.38), lineWidth: 3)
+                    envelopePath(line)
+                        .stroke(Color.white.opacity(envelopeEditing ? 0.95 : 0.42),
+                                lineWidth: envelopeEditing ? 1.5 : 1.0)
+                }
+                // 节点只在编辑模式出现：平时它只是「这里有条包络」的提示，
+                // 摆一堆小圆点反而像可以点但点不动
+                if envelopeEditing {
+                    ForEach(handles.indices, id: \.self) { index in
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 5, height: 5)
+                            .overlay(Circle().stroke(Theme.accent, lineWidth: 1))
+                            .position(handles[index].point)
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func envelopePath(_ points: [CGPoint]) -> Path {
+        Path { path in
+            guard let first = points.first else { return }
+            path.move(to: first)
+            for point in points.dropFirst() { path.addLine(to: point) }
+        }
+    }
+
+    /// 包络拖拽。用 `highPriorityGesture` 盖住「拖片段」那一个，
+    /// 但只在编辑模式下生效——`including: .none` 时它完全不参与手势竞争
+    private var envelopeGesture: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if !envelopeDragging {
+                    envelopeDragging = true
+                    onEnvelopeBegin(value.startLocation)
+                }
+                onEnvelopeMove(value.location)
+                envelopeHint = VolumeEnvelope.label(
+                    VolumeEnvelope.volume(forY: value.location.y, height: clipContentHeight)
+                )
+            }
+            .onEnded { _ in
+                envelopeDragging = false
+                envelopeHint = nil
+                onEnvelopeEnd()
+            }
+    }
+
     var body: some View {
         HStack(spacing: 4) {
             // 片段很窄时把图标让出来给文字，否则只剩一个省略号
@@ -1051,6 +1183,12 @@ struct ClipView: View {
         .overlay {
             // 衰减区画在波形之上、裁剪之内，一眼看出这段从静音升上来
             if supportsFade { fadeOverlay }
+        }
+        .overlay {
+            // 音量包络压在波形之上：编辑时是亮线 + 节点，非编辑时只留一条淡线
+            if item.type == .audio, !envelopePoints.isEmpty || envelopeEditing {
+                envelopeOverlay
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .overlay(alignment: .topLeading) {
@@ -1141,6 +1279,21 @@ struct ClipView: View {
                     .offset(x: TransitionDragGeometry.handleX(overlapWidth: transitionWidth) - 7, y: 3)
             }
         }
+        // 画包络时的百分比气泡
+        .overlay(alignment: .top) {
+            if let envelopeHint {
+                Text(envelopeHint)
+                    .font(.system(size: 9, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(Theme.accent))
+                    .fixedSize()
+                    .offset(y: -14)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .stroke(selected ? Theme.accent : Color.white.opacity(0.45),
@@ -1151,6 +1304,9 @@ struct ClipView: View {
         .padding(.vertical, 5)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
+        // 包络编辑优先于拖片段：模式关着时 including 是 .none，完全让位
+        .highPriorityGesture(envelopeGesture,
+                             including: envelopeEditing && item.type == .audio ? .all : .none)
         .gesture(
             DragGesture(minimumDistance: 2)
                 .onChanged { value in onMove(value.translation, false) }
