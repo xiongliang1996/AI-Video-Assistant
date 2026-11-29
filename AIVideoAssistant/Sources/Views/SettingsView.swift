@@ -14,6 +14,8 @@ struct SettingsView: View {
     @State private var draft = AIConfig()
     @State private var testResult: String?
     @State private var presetSheet = false
+    /// 存预设时是否连音频前处理一起存
+    @State private var includeAudioInPreset = true
     /// 导出完成后自动打开成品
     @AppStorage(AppState.autoOpenExportKey) private var autoOpenExport = false
     /// 响度测量的结果（只在本次设置窗口里有效，不落盘）
@@ -596,6 +598,14 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.warning)
                 }
                 Spacer()
+                Toggle(isOn: $includeAudioInPreset) {
+                    Text("含音频")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.text2)
+                }
+                .toggleStyle(.checkbox)
+                .help("连均衡 / 降噪 / 压缩 / 响度一起存进预设")
+
                 Button {
                     presetSheet = true
                 } label: {
@@ -603,7 +613,9 @@ struct SettingsView: View {
                         .font(.system(size: 10.5))
                 }
                 .buttonStyle(SoftButtonStyle(height: 24))
-                .help("把当前分辨率 / 帧率 / 画质 / 填充方式存成一套预设")
+                .help(includeAudioInPreset
+                      ? "把画面参数和音频前处理一起存成一套预设"
+                      : "只把分辨率 / 帧率 / 画质 / 填充方式存成预设")
 
                 if let active = appState.activeExportPreset, !active.isBuiltin {
                     Button {
@@ -624,12 +636,26 @@ struct SettingsView: View {
                       alignment: .leading, spacing: 6) {
                 ForEach(appState.exportPresets) { preset in
                     Chip(text: preset.name,
-                         icon: preset.isBuiltin ? "film" : "square.stack.3d.up",
+                         icon: preset.audioSummary != nil ? "waveform"
+                               : (preset.isBuiltin ? "film" : "square.stack.3d.up"),
                          selected: appState.activeExportPreset?.id == preset.id) {
                         appState.applyExportPreset(preset)
                     }
-                    .help("\(preset.summary) · \(preset.aspectLabel)")
+                    .help(preset.audioSummary.map { "\(preset.summary) · \(preset.aspectLabel)\n音频：\($0)" }
+                          ?? "\(preset.summary) · \(preset.aspectLabel)")
                 }
+            }
+
+            // 音频配方单独占一行：挤在标题行里会被截成「降噪 · 均衡 · 压缩 …」，
+            // 反而看不出响度目标这些关键值
+            if let audio = appState.activeExportPreset?.audioSummary {
+                HStack(spacing: 4) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 9, weight: .medium))
+                    Text("音频前处理：\(audio)")
+                        .font(.system(size: 10))
+                }
+                .foregroundStyle(Theme.accent)
             }
         }
         .sheet(isPresented: $presetSheet) {
@@ -637,7 +663,7 @@ struct SettingsView: View {
                                 placeholder: "例如：客户交付 / 抖音竖屏",
                                 confirmTitle: "保存",
                                 icon: "square.stack.3d.up") { name in
-                appState.saveExportPreset(named: name)
+                appState.saveExportPreset(named: name, includeAudio: includeAudioInPreset)
                 presetSheet = false
             } onCancel: {
                 presetSheet = false

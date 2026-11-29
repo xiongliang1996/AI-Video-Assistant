@@ -79,6 +79,16 @@ enum SpectralDenoiser {
     /// 取时间方向的哪个分位当噪声。语音占空比通常 40–60%，20% 基本落在停顿
     static let noiseQuantile = 0.2
 
+    /// 直方图的 dB 范围。
+    ///
+    /// 上限不能只到 −1 dB：功率是 `|X|²`（sqrt-Hann 窗、1024 点），
+    /// 满幅正弦的 bin 功率能到 +50 dB 量级，正常口播的基频和共振峰也在 +20…+30 dB。
+    /// 上限压到 −1 dB 时这些 bin 全被钳在顶上，20% 分位取回来只有真实值的 1/7，
+    /// 噪声谱系统性低估 —— 结果就是「降噪开了但没效果」（实测 4 kHz 强分量低估 17 dB）
+    static let histogramMinDB = -100
+    static let histogramMaxDB = 50
+    static var histogramSlots: Int { histogramMaxDB - histogramMinDB + 1 }
+
     /// 分位数 → 均值的偏置补偿。
     ///
     /// 平稳噪声的每个频点功率（|X|²）服从指数分布，取 q 分位只等于均值的
@@ -192,7 +202,7 @@ enum SpectralDenoiser {
         let bins = n / 2 + 1
         let fft = RealFFT(n: n)
         let window = sqrtHann(n)
-        let binsDB = 100          // −100…−1 dB，1 dB 一格
+        let binsDB = histogramSlots
 
         let totalFrames = max(1, (frames - n) / hop + 1)
         // 向上取整：短素材也别全扫一遍，10 秒的片子有一千八百帧，没必要逐帧算
@@ -244,7 +254,7 @@ enum SpectralDenoiser {
                 if acc >= need { picked = b; break }
             }
             // 取格子的中点，避免系统性偏低 0.5 dB
-            let db = Double(picked) - Double(binsDB) + 0.5
+            let db = Double(picked + histogramMinDB) + 0.5
             result[k] = Float(pow(10, db / 10) * quantileBias)
         }
 
@@ -351,7 +361,7 @@ enum SpectralDenoiser {
                                         step: Int) -> Int {
         let n = fftSize
         let bins = n / 2 + 1
-        let binsDB = 100
+        let binsDB = histogramSlots
         let inv = 1 / Float(ch)
         var sampled = 0
 
@@ -381,7 +391,7 @@ enum SpectralDenoiser {
                 let p = power[k] * inv
                 guard p > 0 else { continue }
                 let db = 10 * log10(p)
-                var slot = Int(db.rounded(.down)) + binsDB
+                var slot = Int(db.rounded(.down)) - histogramMinDB
                 if slot < 0 { slot = 0 }
                 if slot >= binsDB { slot = binsDB - 1 }
                 histogram[k * binsDB + slot] += 1

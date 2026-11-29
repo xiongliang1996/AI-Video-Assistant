@@ -1380,21 +1380,30 @@ final class AppState: ObservableObject {
 
     func applyExportPreset(_ preset: ExportPreset) {
         var project = currentProject
-        // 音频前处理（均衡 / 降噪 / 压缩 / 响度）是每次导出临时决定的，
-        // 切预设不该把它们重置回「关闭」
-        let keepLoudness = project.settings.loudness
-        let keepDenoise = project.settings.denoise
-        let keepNoiseSample = project.settings.noiseSample
-        let keepEqualizer = project.settings.equalizer
-        let keepCompressor = project.settings.compressor
+        let previous = project.settings
         project.settings = preset.settings
-        project.settings.loudness = keepLoudness
-        project.settings.denoise = keepDenoise
-        project.settings.noiseSample = keepNoiseSample
-        project.settings.equalizer = keepEqualizer
-        project.settings.compressor = keepCompressor
+        if let audio = preset.audio {
+            // 预设带了音频配方，就连音频前处理一起切
+            project.settings.loudness = audio.loudness
+            project.settings.denoise = audio.denoise
+            project.settings.equalizer = audio.equalizer
+            project.settings.compressor = audio.compressor
+            // 噪声取样区间是跟着时间线走的，换预设不该清掉手动框的那一段
+            project.settings.noiseSample = previous.noiseSample
+        } else {
+            // 只存画面的预设：音频前处理是这次导出临时决定的，别重置回关闭
+            project.settings.loudness = previous.loudness
+            project.settings.denoise = previous.denoise
+            project.settings.noiseSample = previous.noiseSample
+            project.settings.equalizer = previous.equalizer
+            project.settings.compressor = previous.compressor
+        }
         currentProject = project
-        notify("已切换到「\(preset.name)」· \(preset.summary)")
+        if let audio = preset.audioSummary {
+            notify("已切换到「\(preset.name)」· \(preset.summary)\n音频：\(audio)")
+        } else {
+            notify("已切换到「\(preset.name)」· \(preset.summary)")
+        }
     }
 
     /// 测当前时间线的混音响度。只读，不改任何片段
@@ -1463,16 +1472,24 @@ final class AppState: ObservableObject {
         notify("已恢复自动估计噪声谱")
     }
 
-    /// 把当前设置存成自定义预设，返回最终用的名字（重名会自动加序号）
+    /// 把当前设置存成自定义预设，返回最终用的名字（重名会自动加序号）。
+    /// `includeAudio` 为真时连均衡 / 降噪 / 压缩 / 响度一起存进去
     @discardableResult
-    func saveExportPreset(named raw: String) -> String {
+    func saveExportPreset(named raw: String, includeAudio: Bool = false) -> String {
         let existing = exportPresets
+        let settings = currentProject.settings
+        let audio = includeAudio ? AudioRecipe(from: settings) : nil
         let preset = ExportPresetLibrary.makePreset(name: raw,
-                                                    settings: currentProject.settings,
-                                                    avoiding: existing)
+                                                    settings: settings,
+                                                    avoiding: existing,
+                                                    audio: audio)
         customExportPresets = ExportPresetLibrary.upserting(preset, into: customExportPresets)
         ExportPresetStore.save(customExportPresets)
-        notify("已保存预设「\(preset.name)」")
+        if let summary = preset.audioSummary {
+            notify("已保存预设「\(preset.name)」\n音频：\(summary)")
+        } else {
+            notify("已保存预设「\(preset.name)」")
+        }
         return preset.name
     }
 
