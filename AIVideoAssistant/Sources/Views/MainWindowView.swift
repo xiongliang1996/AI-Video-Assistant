@@ -38,6 +38,10 @@ struct MainWindowView: View {
                     .environmentObject(appState)
             }
         }
+        .sheet(isPresented: $appState.showingClipLoudness) {
+            ClipLoudnessView()
+                .environmentObject(appState)
+        }
         .sheet(isPresented: $appState.showingOnboarding) {
             OnboardingView()
                 .environmentObject(appState)

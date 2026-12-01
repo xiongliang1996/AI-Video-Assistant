@@ -361,29 +361,63 @@ enum CompositionBuilder {
 
         // 有关键帧时用逐段 ramp 覆盖整段，淡入淡出交给关键帧表达
         let samples = properties.animationSamples(.volume, duration: end - start)
-        if samples.count > 1 {
+        let envelope = samples.count > 1
+
+        let inLength = min(max(0, fadeIn), (end - start) * 0.5)
+        let outLength = min(max(0, fadeOut), (end - start) * 0.5)
+        let startsMuted = !envelope && inLength > 0.02
+
+        // 本段第一个点应有的值。volume 状态是**每条 track 一份**的：同一 track 上
+        // 前后两段各发一条 ramp 时，后一条的 fromStartVolume 会被忽略，实际从
+        // 前一条的终值开始线性渐变——4 秒的片段只爬到 3.6 dB 而不是 6 dB。
+        // 所以先补一格把状态钉住，后面的 ramp 才是从正确起点出发的。
+        let headValue = envelope
+            ? Float(min(max(samples[0].value, 0), 2))
+            : (startsMuted ? 0 : level)
+        let begin = pinVolume(params, at: start, to: end, value: headValue)
+
+        if envelope {
             for index in 1..<samples.count {
                 let a = samples[index - 1]
                 let b = samples[index]
-                guard b.time - a.time > 0.001,
-                      let ramp = timeRange(from: start + a.time, to: start + b.time) else { continue }
+                let from = max(begin, start + a.time)
+                let to = start + b.time
+                guard to - from > 0.001,
+                      let ramp = timeRange(from: from, to: to) else { continue }
                 params.setVolumeRamp(fromStartVolume: Float(min(max(a.value, 0), 2)),
                                      toEndVolume: Float(min(max(b.value, 0), 2)),
                                      timeRange: ramp)
             }
             return
         }
-        guard let full = timeRange(from: start, to: end) else { return }
+
+        guard let full = timeRange(from: begin, to: end) else { return }
         params.setVolumeRamp(fromStartVolume: level, toEndVolume: level, timeRange: full)
 
-        let inLength = min(max(0, fadeIn), (end - start) * 0.5)
-        if inLength > 0.02, let ramp = timeRange(from: start, to: start + inLength) {
+        if inLength > 0.02, let ramp = timeRange(from: begin, to: start + inLength) {
             params.setVolumeRamp(fromStartVolume: 0, toEndVolume: level, timeRange: ramp)
         }
-        let outLength = min(max(0, fadeOut), (end - start) * 0.5)
         if outLength > 0.02, let ramp = timeRange(from: end - outLength, to: end) {
             params.setVolumeRamp(fromStartVolume: level, toEndVolume: 0, timeRange: ramp)
         }
+    }
+
+    /// 在片段起点补一格（1/600 秒）的 ramp，把这条 track 的 volume 状态钉到 `value`。
+    ///
+    /// 返回后续 ramp 应该用的起点（钉完之后的时刻）。1.67 ms 的过渡听不出来，
+    /// 但足够让「前一段的终值」不再渗进本段的整条曲线。
+    private static func pinVolume(_ params: AVMutableAudioMixInputParameters,
+                                 at start: Double,
+                                 to end: Double,
+                                 value: Float) -> Double {
+        let oneTick = CMTime(value: 1, timescale: timescale)
+        let head = cmt(start)
+        let tail = CMTimeAdd(head, oneTick)
+        guard CMTimeCompare(tail, cmt(end)) < 0 else { return start }
+        params.setVolumeRamp(fromStartVolume: value,
+                             toEndVolume: value,
+                             timeRange: CMTimeRange(start: head, duration: oneTick))
+        return CMTimeGetSeconds(tail)
     }
 
     // MARK: - 时间区间

@@ -200,6 +200,12 @@ struct TimelineView: View {
                 .help("音量包络：在音频片段上拖出音量曲线，再点一次退出")
 
             Button {
+                appState.beginClipLoudnessAlign()
+            } label: { Image(systemName: "waveform.badge.magnifyingglass") }
+                .buttonStyle(IconButtonStyle(size: 24))
+                .help("响度对齐：把选中的几段音频拉到同一响度")
+
+            Button {
                 appState.removeSelectedItem()
             } label: { Image(systemName: "trash") }
                 .buttonStyle(IconButtonStyle(size: 24))

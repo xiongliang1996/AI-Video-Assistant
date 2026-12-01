@@ -53,6 +53,15 @@ final class AppState: ObservableObject {
     @Published var relinkCandidates: [AssetRelinker.Missing] = []
     /// 音乐自动闪避面板
     @Published var showingAutoDuck = false
+    /// 片段响度对齐面板
+    @Published var showingClipLoudness = false
+    /// 正在测各片段的响度
+    @Published var measuringClipLoudness = false
+    /// 面板里的对齐方案（目标一变就重算，不用重测）
+    @Published var clipLoudnessPlan: [ClipLoudness.Plan] = []
+    @Published var clipLoudnessTarget: ClipLoudness.Target = .loudest
+    /// 测量到的原始样本，切目标时用它重算
+    private var clipLoudnessSamples: [ClipLoudness.Sample] = []
     /// 首次使用引导 / 隐私说明
     @Published var showingOnboarding = false
     @Published var showingPrivacy = false
@@ -1706,10 +1715,80 @@ final class AppState: ObservableObject {
         showingAutoDuck = true
     }
 
+    // MARK: - 片段响度对齐
+
+    /// 打开面板并开始测量。只处理选中的音频片段
+    func beginClipLoudnessAlign() {
+        let targets = timeline.filter {
+            selectedItemIDs.contains($0.id) && $0.type == .audio && $0.assetURL != nil
+        }
+        guard !targets.isEmpty else {
+            notify("先选中要处理的音频片段（可以多选）")
+            return
+        }
+        clipLoudnessPlan = []
+        clipLoudnessSamples = []
+        measuringClipLoudness = true
+        showingClipLoudness = true
+
+        Task { @MainActor in
+            var samples: [ClipLoudness.Sample] = []
+            for item in targets {
+                guard let url = item.assetURL else { continue }
+                let sourceDuration = item.duration * max(0.1, item.properties.speed)
+                let result = await ClipLoudness.measure(url: url,
+                                                        sourceStart: item.sourceStart,
+                                                        sourceDuration: sourceDuration)
+                samples.append(ClipLoudness.Sample(
+                    itemID: item.id,
+                    name: item.name,
+                    integrated: result?.integrated ?? -.infinity,
+                    currentVolume: item.properties.volume,
+                    hasEnvelope: !item.properties.keyframes(for: .volume).isEmpty
+                ))
+            }
+            clipLoudnessSamples = samples
+            clipLoudnessPlan = ClipLoudness.plan(samples: samples, target: clipLoudnessTarget)
+            measuringClipLoudness = false
+            if samples.isEmpty {
+                notify("这些片段都读不出音频")
+            } else if clipLoudnessPlan.isEmpty {
+                notify("测出来全是静音，没有可对齐的")
+            }
+        }
+    }
+
+    /// 切换目标响度：用已有的测量结果重算，不重新读文件
+    func updateClipLoudnessTarget(_ target: ClipLoudness.Target) {
+        clipLoudnessTarget = target
+        clipLoudnessPlan = ClipLoudness.plan(samples: clipLoudnessSamples, target: target)
+    }
+
+    /// 把方案应用到时间线。整批算一步撤销
+    @discardableResult
+    func applyClipLoudnessPlan() -> Int {
+        guard !clipLoudnessPlan.isEmpty else { return 0 }
+        beginEdit()
+        var items = timeline
+        for plan in clipLoudnessPlan {
+            guard let index = items.firstIndex(where: { $0.id == plan.itemID }) else { continue }
+            ClipLoudness.apply(plan, to: &items[index])
+        }
+        timeline = items
+        let count = clipLoudnessPlan.count
+        let clamped = clipLoudnessPlan.filter(\.isClamped).count
+        showingClipLoudness = false
+        if clamped > 0 {
+            notify("已对齐 \(count) 个片段 · 其中 \(clamped) 个顶到音量上限")
+        } else {
+            notify("已对齐 \(count) 个片段的响度")
+        }
+        return count
+    }
+
     /// 当参考用的片段：其他音频轨上的片段。
     /// 不跨视频轨取声音——那会把视频自带的环境音也当成「人声」压音乐
-    func duckReferenceClips(for item: TimelineItem) -> [TimelineItem] {
-        timeline
+    func duckReferenceClips(for item: TimelineItem) -> [TimelineItem] {        timeline
             .filter { $0.type == .audio && $0.id != item.id && $0.trackLane != item.trackLane }
             .sorted { $0.startTime < $1.startTime }
     }
