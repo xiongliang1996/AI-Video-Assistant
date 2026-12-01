@@ -727,6 +727,41 @@ FFT 是手写的定长 radix-2（`RealFFT`），没有引 Accelerate：1024 点�
 
 ---
 
+## 怎么跑回归
+
+这个项目没有 XCTest target。测试是 33 套独立的 harness，每套一个 `main.swift`，放在
+`Harnesses/checks/<套件>/`，**和 app 一起喂给 `swiftc`**——所以它们能直接摸到内部类型，
+不用为了测试给任何东西加 `public`。代价是改一行 `Sources` 就要全量重编。
+
+```bash
+cd AIVideoAssistant
+./scripts/run-harnesses.sh                # 编译 + 跑全部（首次约 20 分钟）
+./scripts/run-harnesses.sh --no-build     # 只跑，约 4 分钟
+./scripts/run-harnesses.sh --only denoise # 只跑某几套（可重复，也认逗号分隔）
+./scripts/run-harnesses.sh --list         # 列出套件
+./scripts/run-harnesses.sh --shots        # 截图套件（要图形界面）
+```
+
+跑完会打印每套的断言数和失败套件，全过时退出码 0。日志在 `/tmp/aiva-harness/logs/`，
+每套的素材与输出在 `/tmp/aiva-pip/<套件>/`，两个目录随时可以删掉重来。
+
+写断言有几条经验，都是踩出来的：
+
+- **每套结尾统一打印 `结果：N 通过 / M 失败`**，脚本才统计得到总数
+- **测量类断言按解析解写，别按直觉写**。80 Hz 二阶 Butterworth 高通在 60 Hz 是 −6.19 dB
+  不是「切得很狠」；fadeOut 1 秒在 3.45 秒处才降到 55% 不是 5%。这两条都让我先失败过一次
+- **涉及 `AVAudioMix` 音量的断言，从片段起点后 30 ms 起算**——AVFoundation 会把增益跳变
+  平滑 30–50 ms 防爆音
+- **要等异步结果的 harness 用 `await Task.sleep` 轮询**，别在 `Task { @MainActor }` 里
+  用 RunLoop 自旋等，那样内层任务永远排不上
+- **会写项目文件的套件跑完要还原**：脚本跑前把 `~/Library/Application Support/AIVideoAssistant/Projects`
+  备份到 `/tmp`，`trap` 里还原
+
+截图套件在 `Harnesses/shots/`，用离屏 `cacheDisplay` 渲染 SwiftUI 视图，不依赖
+`screencapture`（它对高窗口会持续报错）。
+
+---
+
 ## 路线图
 
 - [x] 项目骨架与设计系统
@@ -797,6 +832,7 @@ FFT 是手写的定长 radix-2（`RealFFT`），没有引 Accelerate：1024 点�
 - [x] 音量包络（时间线上直接拖曲线，节点就是音量关键帧；拖动只写草稿、松手才落盘）
 - [x] 片段响度对齐（测每条片段的积分响度，对齐到最响的或固定 LUFS；顺带修掉同 track 上 volume ramp 状态互相渗透导致只涨到一半增益）
 - [x] 音频前处理试听（从播放头渲染 8 秒，与导出共用同一条处理链；`AudioMastering` 抽出 `Recipe` + `process`）
+- [x] 回归套件进仓库（33 套 1469 条断言 + `scripts/run-harnesses.sh` 一条命令跑完；此前只存在 `/tmp`，被系统清掉过四套）
 - [ ] Sora 视频生成接入（等待 API 开放）
 
 ---

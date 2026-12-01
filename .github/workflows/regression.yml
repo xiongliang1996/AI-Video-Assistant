@@ -1,0 +1,67 @@
+name: Regression
+
+# 手动触发：把 Harnesses/ 下那套断言全跑一遍。
+# 刻意不挂在 push / tag 上——全量重编要十几分钟，发版流程不该等它。
+# 发版前的习惯是本地先 `./scripts/run-harnesses.sh`，这里只是给「手上没 Mac」
+# 或者「想留一份云端记录」的时候用。
+
+on:
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: "只跑某几套（逗号分隔，留空跑全部）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  harnesses:
+    name: Run harnesses
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: swift --version
+
+      - name: Cache SwiftPM
+        uses: actions/cache@v4
+        with:
+          path: |
+            AIVideoAssistant/.build
+            ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-spm-${{ hashFiles('AIVideoAssistant/Package.resolved', 'AIVideoAssistant/Package.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      # harness 是「Sources + main.swift」一起喂给 swiftc 的，
+      # 但需要 SwiftPM 先产出 Modules 和依赖的 .o
+      - name: Build dependencies
+        working-directory: AIVideoAssistant
+        run: swift build --disable-sandbox
+
+      - name: Run harnesses
+        working-directory: AIVideoAssistant
+        env:
+          JOBS: "3"
+        run: |
+          chmod +x scripts/run-harnesses.sh
+          SUITES="${{ github.event.inputs.suites }}"
+          if [ -n "$SUITES" ]; then
+            ./scripts/run-harnesses.sh --only "$SUITES"
+          else
+            ./scripts/run-harnesses.sh
+          fi
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-logs
+          path: /tmp/aiva-harness/logs
+          if-no-files-found: ignore
