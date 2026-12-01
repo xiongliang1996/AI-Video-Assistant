@@ -1429,6 +1429,89 @@ final class AppState: ObservableObject {
         return try? await AudioMastering.measure(build: build)
     }
 
+    // MARK: - 音频配方试听
+
+    /// 试听状态。渲染和播放分开，面板上才能分别提示
+    enum AuditionState: Equatable {
+        case idle
+        case rendering
+        case playing(progress: Double)
+    }
+
+    @Published var auditionState: AuditionState = .idle
+    /// 这次试听渲染出来多长（秒），进度文案要用
+    @Published var auditionDuration: Double = 0
+    private var auditionPlayer: AVAudioPlayer?
+    private var auditionRenderTask: Task<Void, Never>?
+    private var auditionPollTask: Task<Void, Never>?
+    private var auditionTempURL: URL?
+
+    /// 试听当前音频配方：从播放头开始渲染 8 秒，处理完直接播。
+    /// 正在试听时再点一次就是停止
+    func auditionAudioRecipe() {
+        guard auditionState == .idle else {
+            stopAudition()
+            return
+        }
+        // 预览在放就先停掉，两路声音叠在一起听不出东西
+        previewPlayer?.pause()
+        isPlaying = false
+
+        auditionState = .rendering
+        let items = timeline
+        let settings = currentProject.settings
+        let start = currentTime
+        auditionRenderTask = Task { @MainActor in
+            let clip = await AudioAudition.render(items: items, settings: settings, start: start)
+            guard !Task.isCancelled else { return }
+            guard let clip else {
+                auditionState = .idle
+                notify("这一段没有声音可听")
+                return
+            }
+            playAudition(clip)
+        }
+    }
+
+    private func playAudition(_ clip: AudioAudition.Clip) {
+        auditionTempURL = clip.url
+        guard let player = try? AVAudioPlayer(contentsOf: clip.url) else {
+            auditionState = .idle
+            notify("试听文件打不开")
+            return
+        }
+        auditionPlayer = player
+        auditionDuration = clip.duration
+        player.prepareToPlay()
+        player.play()
+        auditionState = .playing(progress: 0)
+
+        auditionPollTask?.cancel()
+        auditionPollTask = Task { @MainActor in
+            while let player = auditionPlayer, player.isPlaying {
+                let total = max(0.01, player.duration)
+                auditionState = .playing(progress: min(1, player.currentTime / total))
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            if auditionState != .idle { stopAudition() }
+        }
+    }
+
+    func stopAudition() {
+        auditionRenderTask?.cancel()
+        auditionRenderTask = nil
+        auditionPollTask?.cancel()
+        auditionPollTask = nil
+        auditionPlayer?.stop()
+        auditionPlayer = nil
+        if let url = auditionTempURL {
+            try? FileManager.default.removeItem(at: url)
+            auditionTempURL = nil
+        }
+        auditionDuration = 0
+        auditionState = .idle
+    }
+
     /// 改单个参数（分辨率 / 帧率 / 画质 / 填充方式）都走这里，保证只有一处写入口
     func updateExportSettings(_ change: (inout ExportSettings) -> Void) {
         var project = currentProject

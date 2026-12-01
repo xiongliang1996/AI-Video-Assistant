@@ -75,6 +75,12 @@ struct ExportSettings: Codable, Hashable {
     /// 动态压缩（门限 / 比率 / 自动补偿）。关闭时完全不动音频
     var compressor = CompressorSettings()
 
+    /// 有没有开任何一段音频前处理。两条导出路径和试听共用这一个判断
+    var hasAudioProcessing: Bool {
+        loudness != .off || denoise != .off
+            || equalizer.isActive || compressor.isActive
+    }
+
     init() {}
 
     init(resolution: ExportResolution,

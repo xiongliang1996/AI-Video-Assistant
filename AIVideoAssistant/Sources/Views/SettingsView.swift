@@ -61,6 +61,8 @@ struct SettingsView: View {
         .frame(width: 648, height: 1000)
         .background(Theme.panel)
         .onAppear { draft = appState.aiConfig }
+        // 面板一关就停试听，别留一段声音在后台放着
+        .onDisappear { appState.stopAudition() }
     }
 
     private var nav: some View {
@@ -316,6 +318,8 @@ struct SettingsView: View {
             compressorSection
 
             loudnessSection
+
+            auditionSection
 
             Divider()
 
@@ -578,6 +582,54 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.text3)
                 }
             }
+        }
+    }
+
+    /// 试听：从播放头开始把当前配方渲染 8 秒直接播
+    private var auditionSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Button {
+                    appState.auditionAudioRecipe()
+                } label: {
+                    Text(auditionLabel)
+                        .font(.system(size: 10.5))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(appState.auditionState == .rendering)
+
+                Text(auditionStatus)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(Theme.text3)
+                Spacer()
+            }
+
+            note("从播放头往后渲染 8 秒再播。响度按这 8 秒测，和整片可能差零点几 dB",
+                 icon: "headphones")
+        }
+    }
+
+    private var auditionLabel: String {
+        switch appState.auditionState {
+        case .idle: return "试听 8 秒"
+        case .rendering: return "渲染中…"
+        case .playing: return "停止试听"
+        }
+    }
+
+    private var auditionStatus: String {
+        switch appState.auditionState {
+        case .idle:
+            return appState.currentProject.settings.hasAudioProcessing
+                ? "调完先听一遍，不用整片导出"
+                : "当前没开音频前处理，试听的就是原声"
+        case .rendering:
+            return "正在渲染…"
+        case .playing(let progress):
+            return String(format: "播放中 %.1f / %.1f 秒",
+                          progress * appState.auditionDuration,
+                          appState.auditionDuration)
         }
     }
 

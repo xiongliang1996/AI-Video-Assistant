@@ -41,8 +41,7 @@ final class VideoExporter {
 
         // 均衡 + 降噪 + 压缩 + 响度标准化：改的是合成里的音频轨，两条导出路径都吃这一刀
         var tempAudio: URL?
-        if settings.loudness != .off || settings.denoise != .off
-            || settings.equalizer.isActive || settings.compressor.isActive {
+        if settings.hasAudioProcessing {
             let result = try await AudioMastering.mastered(build: build,
                                                            target: settings.loudness,
                                                            denoise: settings.denoise,

@@ -113,6 +113,145 @@ enum AudioMastering {
                                      channels: pcm.channels)
     }
 
+    // MARK: - 配方
+
+    /// 一套音频前处理配方：均衡 → 降噪 → 压缩 → 响度。
+    ///
+    /// 试听和正式导出共用同一个 `process`，否则「试听好听、导出难听」是迟早的事。
+    struct Recipe {
+        var target: LoudnessTarget = .off
+        var denoise: DenoiseLevel = .off
+        var noiseSample: NoiseSample?
+        var equalizer = EqualizerSettings()
+        var compressor = CompressorSettings()
+
+        var isActive: Bool {
+            target.lufs != nil || denoise.isActive
+                || equalizer.isActive || compressor.isActive
+        }
+
+        init(target: LoudnessTarget = .off,
+             denoise: DenoiseLevel = .off,
+             noiseSample: NoiseSample? = nil,
+             equalizer: EqualizerSettings = EqualizerSettings(),
+             compressor: CompressorSettings = CompressorSettings()) {
+            self.target = target
+            self.denoise = denoise
+            self.noiseSample = noiseSample
+            self.equalizer = equalizer
+            self.compressor = compressor
+        }
+
+        init(settings: ExportSettings) {
+            self.init(target: settings.loudness,
+                      denoise: settings.denoise,
+                      noiseSample: settings.noiseSample,
+                      equalizer: settings.equalizer,
+                      compressor: settings.compressor)
+        }
+    }
+
+    /// `process` 的结果
+    struct Outcome {
+        var report: Report
+        /// 链路有没有真的动过样本。参数全开但「本来就在目标上」时是 false
+        var changed: Bool
+    }
+
+    /// 跑完整条音频链路，原地改 `samples`。
+    ///
+    /// 顺序是有讲究的：均衡 → 降噪 → 压缩 → 测响度 → 加增益限幅。
+    /// 每一步都必须在测响度之前，否则目标响度会算偏。
+    /// - Parameter progress: 0…1 的**局部**进度，调用方自己映射到导出总进度
+    /// - Returns: nil 表示配方一段都没开
+    static func process(_ samples: inout [Float],
+                        sampleRate: Double,
+                        channels: Int,
+                        recipe: Recipe,
+                        progress: ((Double, String) -> Void)? = nil) async -> Outcome? {
+        guard recipe.isActive else { return nil }
+
+        var denoiseReport: SpectralDenoiser.Report?
+        var equalizerReport: Equalizer.Report?
+        var compressorReport: Compressor.Report?
+
+        // 均衡排在降噪前面：低切先把 60–120 Hz 的隆隆声去掉，
+        // 降噪不用再费劲估那一段的噪声谱；提升频段也会被降噪一并考虑进去
+        if recipe.equalizer.isActive {
+            await MainActor.run { progress?(0.15, "正在均衡…") }
+            equalizerReport = Equalizer.process(&samples,
+                                                channels: channels,
+                                                settings: recipe.equalizer,
+                                                sampleRate: sampleRate)
+        }
+
+        // 降噪必须在测响度之前：降噪会削掉一部分能量，
+        // 先测后降会让最终响度整体偏高（目标 −14 出成 −12）
+        if recipe.denoise.isActive {
+            await MainActor.run { progress?(0.3, "正在降噪…") }
+            let range = noiseFrameRange(sample: recipe.noiseSample,
+                                        sampleRate: sampleRate,
+                                        channels: channels,
+                                        sampleCount: samples.count)
+            let outcome = SpectralDenoiser.denoise(samples: samples,
+                                                   channels: channels,
+                                                   level: recipe.denoise,
+                                                   noiseRange: range)
+            samples = outcome.samples
+            denoiseReport = outcome.report
+        }
+
+        // 压缩排在降噪之后：先清掉底噪，否则补偿增益会把底噪一起抬起来。
+        // 又必须在测响度之前：压缩改变了动态范围，先测后压会让目标响度算偏
+        if recipe.compressor.isActive {
+            await MainActor.run { progress?(0.45, "正在压缩动态…") }
+            compressorReport = Compressor.process(&samples,
+                                                  channels: channels,
+                                                  settings: recipe.compressor,
+                                                  sampleRate: sampleRate)
+        }
+
+        await MainActor.run { progress?(0.7, "正在测响度…") }
+        let measured = LoudnessMeter.measure(samples: samples,
+                                             sampleRate: sampleRate,
+                                             channels: channels)
+
+        var gain = 0.0
+        var limitedByPeak = false
+        var clipped = 0
+
+        // 全静音不折腾：增益只会把噪声底抬起来
+        if let lufs = recipe.target.lufs, !measured.isSilent {
+            let decision = LoudnessMeter.gain(measured: measured,
+                                              target: lufs,
+                                              peakCeiling: peakCeiling)
+            // 小于 0.05 dB 就别动了，省一次全片重写
+            if abs(decision.gain) >= 0.05 {
+                await MainActor.run { progress?(0.9, "正在调整响度…") }
+                clipped = LoudnessMeter.applyGain(&samples,
+                                                  gainDB: decision.gain,
+                                                  ceilingDB: peakCeiling)
+                gain = decision.gain
+                limitedByPeak = decision.limitedByPeak
+            }
+        }
+
+        let report = Report(measured: measured,
+                            gain: gain,
+                            limitedByPeak: limitedByPeak,
+                            target: recipe.target,
+                            clippedSamples: clipped,
+                            denoise: denoiseReport,
+                            equalizer: equalizerReport,
+                            compressor: compressorReport)
+
+        // 前处理没跑成、响度也不需要动：告诉调用方别白写一遍整条音轨
+        let compressorChanged = compressorReport?.triggered == true
+        let changed = denoiseReport != nil || equalizerReport != nil
+            || compressorChanged || abs(gain) > 0
+        return Outcome(report: report, changed: changed)
+    }
+
     // MARK: - 标准化
 
     /// - Parameters:
@@ -143,85 +282,23 @@ enum AudioMastering {
         }
 
         var samples = pcm.samples
-        var denoiseReport: SpectralDenoiser.Report?
-        var equalizerReport: Equalizer.Report?
-        var compressorReport: Compressor.Report?
-
-        // 均衡排在降噪前面：低切先把 60–120 Hz 的隆隆声去掉，
-        // 降噪不用再费劲估那一段的噪声谱；提升频段也会被降噪一并考虑进去
-        if equalizer.isActive {
-            await MainActor.run { progress(0.07, "正在均衡…") }
-            equalizerReport = Equalizer.process(&samples,
-                                                channels: pcm.channels,
-                                                settings: equalizer,
-                                                sampleRate: pcm.sampleRate)
+        guard let outcome = await process(&samples,
+                                          sampleRate: pcm.sampleRate,
+                                          channels: pcm.channels,
+                                          recipe: Recipe(target: target,
+                                                         denoise: denoise,
+                                                         noiseSample: noiseSample,
+                                                         equalizer: equalizer,
+                                                         compressor: compressor),
+                                          progress: { value, message in
+            progress(0.06 + value * 0.12, message)
+        }) else {
+            return (build, nil, nil)
         }
-
-        // 降噪必须在测响度之前：降噪会削掉一部分能量，
-        // 先测后降会让最终响度整体偏高（目标 −14 出成 −12）
-        if denoise.isActive {
-            await MainActor.run { progress(0.08, "正在降噪…") }
-            let range = noiseFrameRange(sample: noiseSample,
-                                        sampleRate: pcm.sampleRate,
-                                        channels: pcm.channels,
-                                        sampleCount: samples.count)
-            let outcome = SpectralDenoiser.denoise(samples: samples,
-                                                   channels: pcm.channels,
-                                                   level: denoise,
-                                                   noiseRange: range)
-            samples = outcome.samples
-            denoiseReport = outcome.report
-        }
-
-        // 压缩排在降噪之后：先清掉底噪，否则补偿增益会把底噪一起抬起来。
-        // 又必须在测响度之前：压缩改变了动态范围，先测后压会让目标响度算偏
-        if compressor.isActive {
-            await MainActor.run { progress(0.09, "正在压缩动态…") }
-            compressorReport = Compressor.process(&samples,
-                                                  channels: pcm.channels,
-                                                  settings: compressor,
-                                                  sampleRate: pcm.sampleRate)
-        }
-
-        let measured = LoudnessMeter.measure(samples: samples,
-                                             sampleRate: pcm.sampleRate,
-                                             channels: pcm.channels)
-
-        var gain = 0.0
-        var limitedByPeak = false
-        var clipped = 0
-
-        // 全静音不折腾：增益只会把噪声底抬起来
-        if let lufs = target.lufs, !measured.isSilent {
-            let decision = LoudnessMeter.gain(measured: measured,
-                                              target: lufs,
-                                              peakCeiling: peakCeiling)
-            // 小于 0.05 dB 就别动了，省一次全片重写
-            if abs(decision.gain) >= 0.05 {
-                await MainActor.run { progress(0.12, "正在调整响度…") }
-                clipped = LoudnessMeter.applyGain(&samples,
-                                                  gainDB: decision.gain,
-                                                  ceilingDB: peakCeiling)
-                gain = decision.gain
-                limitedByPeak = decision.limitedByPeak
-            }
-        }
-
-        let report = Report(measured: measured,
-                            gain: gain,
-                            limitedByPeak: limitedByPeak,
-                            target: target,
-                            clippedSamples: clipped,
-                            denoise: denoiseReport,
-                            equalizer: equalizerReport,
-                            compressor: compressorReport)
+        let report = outcome.report
 
         // 前处理没跑成、响度也不需要动：原样返回，别白写一遍整条音轨
-        let compressorChanged = compressorReport?.triggered == true
-        guard denoiseReport != nil || equalizerReport != nil
-                || compressorChanged || abs(gain) > 0 else {
-            return (build, report, nil)
-        }
+        guard outcome.changed else { return (build, report, nil) }
 
         let temp = FileManager.default.temporaryDirectory
             .appendingPathComponent("aiva-master-\(UUID().uuidString).wav")
@@ -272,12 +349,17 @@ enum AudioMastering {
         var channels: Int
     }
 
+    /// 把合成的混音读成 PCM。
+    /// - Parameter timeRange: 只读这一段（试听用）。nil 读整条
     static func renderPCM(composition: AVComposition,
-                          audioMix: AVAudioMix?) async throws -> PCM? {
+                          audioMix: AVAudioMix?,
+                          timeRange: CMTimeRange? = nil) async throws -> PCM? {
         let tracks = try await composition.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { return nil }
 
         let reader = try AVAssetReader(asset: composition)
+        // 读一段时起点就是 range.start，调用方拿到的样本从这里开始
+        if let timeRange { reader.timeRange = timeRange }
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVLinearPCMBitDepthKey: 32,
