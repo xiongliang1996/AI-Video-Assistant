@@ -646,7 +646,7 @@ FFT 是手写的定长 radix-2（`RealFFT`），没有引 Accelerate：1024 点�
 
 ### 响度为什么要自己动 PCM
 
-先说一条**早先写错的结论**：`AVAudioMix` 的 `volume` 并不是只接受 0…1。做片段音量 0–200% 时实测 `setVolume(2.0)` 和 `setVolumeRamp(2.0 → 2.0)` 都精确给出 +6.02 dB，`setVolume(0.5)` 是 −6.02 dB，两个 API 都不 clamp。「它是个衰减器，写 2.0 会被 clamp 回 1.0」这句是错的，当时大概是 mix 没挂上就下了结论。**所以「能不能放大」不是自己渲染 PCM 的理由。**
+先说一条**早先写错的结论**：`AVAudioMix` 的 `volume` 并不是只接受 0…1。做片段音量 0–200% 时实测 `setVolume(2.0)` 和 `setVolumeRamp(2.0 → 2.0)` 都精确给出 +6.02 dB，`setVolume(0.5)` 是 −6.02 dB，两个 API 都不 clamp。「它是个衰减器，写 2.0 会被 clamp 回 1.0」这句是错的。**所以「能不能放大」不是自己渲染 PCM 的理由。**
 
 真正的理由是要在**样本级**动手，`AVAudioMix` 这一层给不了样本：
 
