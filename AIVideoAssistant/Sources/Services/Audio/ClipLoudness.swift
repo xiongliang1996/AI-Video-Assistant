@@ -14,6 +14,11 @@
 //  - 增益不能无限放大。`applyVolume` 把音量夹在 0…2，超过 2 的部分会被削掉，
 //    所以要提前算好「夹到顶之后实际能到多少」，并在界面上标出来
 //
+//  视频片段也在这里对齐：`CompositionBuilder.insertVideo` 会把片段自带的音轨插进
+//  合成并施加同一个 `properties.volume`，所以测量和施加的路径对音频、视频完全一致。
+//  唯一区别是视频可能压根没有音轨 —— 这种片段照样留一行（标「静音」），
+//  不能悄悄从列表里消失，否则用户以为漏选了。
+//
 
 import Foundation
 import AVFoundation
@@ -29,6 +34,8 @@ enum ClipLoudness {
         var integrated: Double
         var currentVolume: Double
         var hasEnvelope: Bool
+        /// 是不是视频片段自带的声音（只影响界面上的图标）
+        var isVideo: Bool = false
     }
 
     /// 目标响度
@@ -52,6 +59,7 @@ enum ClipLoudness {
         /// 增益被 0…2 的音量上限截掉了多少（dB）
         var lostDB: Double
         var hasEnvelope: Bool
+        var isVideo: Bool = false
 
         var isClamped: Bool { lostDB > 0.05 }
         var isSilent: Bool { !integrated.isFinite }
@@ -66,7 +74,6 @@ enum ClipLoudness {
 
     static func plan(samples: [Sample], target: Target) -> [Plan] {
         let measured = samples.filter { $0.integrated.isFinite }
-        guard !measured.isEmpty else { return [] }
 
         let goal: Double
         switch target {
@@ -76,7 +83,19 @@ enum ClipLoudness {
             goal = value
         }
 
-        return measured.map { sample in
+        return samples.map { sample in
+            // 没声音的片段也留一行：用户选了它，就得看见「它在，只是没声音」，
+            // 静默剔除会让人以为漏选。增益固定 0，应用时跳过
+            guard sample.integrated.isFinite else {
+                return Plan(itemID: sample.itemID,
+                            name: sample.name,
+                            integrated: sample.integrated,
+                            gainDB: 0,
+                            newVolume: sample.currentVolume,
+                            lostDB: 0,
+                            hasEnvelope: sample.hasEnvelope,
+                            isVideo: sample.isVideo)
+            }
             let rawGainDB = min(goal - sample.integrated, gainCeilingDB)
             let rawGain = pow(10, rawGainDB / 20)
             let desired = sample.currentVolume * rawGain
@@ -91,12 +110,19 @@ enum ClipLoudness {
                         gainDB: rawGainDB,
                         newVolume: clamped,
                         lostDB: max(0, rawGainDB - actualDB),
-                        hasEnvelope: sample.hasEnvelope)
+                        hasEnvelope: sample.hasEnvelope,
+                        isVideo: sample.isVideo)
         }
+    }
+
+    /// 真正要动的方案：没声音的片段跳过
+    static func applicable(_ plan: [Plan]) -> [Plan] {
+        plan.filter { !$0.isSilent }
     }
 
     /// 把方案落到片段上。有包络就整组关键帧一起乘，否则改基础音量
     static func apply(_ plan: Plan, to item: inout TimelineItem) {
+        guard !plan.isSilent else { return }
         let ratio = item.properties.volume > 0.0001
             ? plan.newVolume / item.properties.volume
             : 1

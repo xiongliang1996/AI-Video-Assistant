@@ -16,9 +16,10 @@ func db(_ x: Double) -> Double { x > 0 ? 20 * log10(x) : -200 }
 let tmp = "/tmp/aiva-pip/cliploudness"
 try? FileManager.default.createDirectory(atPath: tmp, withIntermediateDirectories: true)
 
-func sample(_ name: String, lufs: Double, volume: Double = 1.0, envelope: Bool = false) -> ClipLoudness.Sample {
+func sample(_ name: String, lufs: Double, volume: Double = 1.0,
+            envelope: Bool = false, video: Bool = false) -> ClipLoudness.Sample {
     ClipLoudness.Sample(itemID: UUID(), name: name, integrated: lufs,
-                        currentVolume: volume, hasEnvelope: envelope)
+                        currentVolume: volume, hasEnvelope: envelope, isVideo: video)
 }
 
 // ─────────────────────────────────────────────
@@ -61,14 +62,23 @@ print("\n【3】边界")
 do {
     check(ClipLoudness.plan(samples: [], target: .loudest).isEmpty, "空数组返回空")
 
-    // 静音片段被剔掉（没有可测的响度）
+    // 静音片段留一行（让用户看见「它在这儿，只是没声音」），但不参与对齐
     let withSilent = [sample("响", lufs: -20), sample("静音", lufs: -.infinity)]
     let plan = ClipLoudness.plan(samples: withSilent, target: .loudest)
-    check(plan.count == 1, "静音片段不进方案", "\(plan.count)")
+    check(plan.count == 2, "静音片段也占一行", "\(plan.count)")
+    check(plan.filter(\.isSilent).count == 1, "其中一行标成静音")
+    check(ClipLoudness.applicable(plan).count == 1, "应用时只动有声音的那行")
+    if let quiet = plan.first(where: { $0.name == "静音" }) {
+        check(quiet.gainDB == 0 && quiet.lostDB == 0, "静音行增益为 0")
+        check(!quiet.isClamped, "静音行不算顶上限")
+    } else {
+        check(false, "找到静音那行")
+    }
 
-    // 全静音
-    check(ClipLoudness.plan(samples: [sample("静", lufs: -.infinity)], target: .loudest).isEmpty,
-          "全静音返回空")
+    // 全静音：仍然列出，但没有可应用的
+    let allSilent = ClipLoudness.plan(samples: [sample("静", lufs: -.infinity)], target: .loudest)
+    check(allSilent.count == 1, "全静音也列出片段", "\(allSilent.count)")
+    check(ClipLoudness.applicable(allSilent).isEmpty, "全静音没有可应用的")
 
     // 增益上限 24 dB
     let veryQuiet = [sample("很轻", lufs: -70), sample("正常", lufs: -10)]
@@ -79,6 +89,51 @@ do {
     } else {
         check(false, "找到很轻那条")
     }
+}
+
+// ─────────────────────────────────────────────
+print("\n【3b】视频片段自带的声音")
+// ─────────────────────────────────────────────
+do {
+    // 视频和音频走同一套规划，只多一个 isVideo 标记
+    let mixed = [sample("画面", lufs: -20, video: true),
+                 sample("录音", lufs: -26)]
+    let plan = ClipLoudness.plan(samples: mixed, target: .loudest)
+    check(plan.count == 2, "视频片段也进方案", "\(plan.count)")
+    if let video = plan.first(where: { $0.name == "画面" }) {
+        check(video.isVideo, "isVideo 透传")
+        check(near(video.gainDB, 0, 0.01), "最响的是视频，增益 0")
+    } else {
+        check(false, "找到画面那行")
+    }
+    if let audio = plan.first(where: { $0.name == "录音" }) {
+        check(!audio.isVideo, "音频行不标 isVideo")
+        check(near(audio.gainDB, 6, 0.01), "音频补 6 dB", "\(audio.gainDB)")
+    } else {
+        check(false, "找到录音那行")
+    }
+
+    // 没有音轨的视频 → 静音行，标记保留
+    let silentVideo = ClipLoudness.plan(samples: [sample("无声画面", lufs: -.infinity, video: true),
+                                                 sample("录音", lufs: -26)],
+                                       target: .loudest)
+    if let v = silentVideo.first(where: { $0.name == "无声画面" }) {
+        check(v.isSilent && v.isVideo, "没音轨的视频是静音行且仍标视频")
+        check(ClipLoudness.applicable(silentVideo).count == 1, "只对录音生效")
+    } else {
+        check(false, "找到无声画面那行")
+    }
+
+    // 静音方案落到片段上是 no-op
+    var item = TimelineItem(type: .video, name: "无声", startTime: 0, duration: 2,
+                            assetURL: URL(fileURLWithPath: "\(tmp)/silent.mov"))
+    item.properties.volume = 0.7
+    let noop = ClipLoudness.Plan(itemID: item.id, name: "无声", integrated: -.infinity,
+                                 gainDB: 0, newVolume: 0.7, lostDB: 0,
+                                 hasEnvelope: false, isVideo: true)
+    ClipLoudness.apply(noop, to: &item)
+    check(near(item.properties.volume, 0.7, 0.001), "静音方案不改音量",
+          "\(item.properties.volume)")
 }
 
 // ─────────────────────────────────────────────

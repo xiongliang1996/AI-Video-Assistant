@@ -154,16 +154,21 @@ fi
 
 PROJ="$HOME/Library/Application Support/AIVideoAssistant/Projects"
 BACKUP="$OUT/projects-backup"
+# 把 harness 的项目目录整个指到临时目录：不然 AppState 的自动保存会把测试片段
+# 写进用户真实项目里（跑一半被打断时连还原都来不及）
+export AIVA_PROJECT_DIR="$OUT/projects"
+mkdir -p "$AIVA_PROJECT_DIR"
 if [ -d "$PROJ" ]; then
   rm -rf "$BACKUP"
   cp -R "$PROJ" "$BACKUP" 2>/dev/null
 fi
 restore_projects() {
-  # harness 里会建/删项目文件，跑完还原，别把用户的项目弄乱
-  if [ -d "$BACKUP" ]; then
-    rm -rf "$PROJ" 2>/dev/null
-    cp -R "$BACKUP" "$PROJ" 2>/dev/null || cp -f "$BACKUP"/* "$PROJ"/ 2>/dev/null
-  fi
+  # 兜底：万一有 harness 绕过 AIVA_PROJECT_DIR 直接写真实目录，也把它改回来。
+  # 内容没变就不碰（别白白改掉用户项目文件的时间戳）；也不删目录 ——
+  # 沙箱会拦 file-delete，删不掉还会刷一堆报错
+  [ -d "$BACKUP" ] || return
+  diff -rq "$BACKUP" "$PROJ" >/dev/null 2>&1 && return
+  cp -Rf "$BACKUP"/. "$PROJ"/ 2>/dev/null
 }
 trap restore_projects EXIT
 

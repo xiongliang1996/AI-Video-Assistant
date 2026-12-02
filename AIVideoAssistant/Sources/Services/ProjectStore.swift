@@ -97,6 +97,11 @@ struct ProjectSummary: Identifiable, Hashable {
 final class ProjectStore {
     static let shared = ProjectStore()
 
+    /// 测试 / harness 用：把项目目录整体指到别处。
+    /// 不设的话，`AppState.shared` 的自动保存会把测试片段写进用户真实项目里
+    /// （harness 被打断时连还原都来不及）。优先级：静态注入口 > `AIVA_PROJECT_DIR` > 默认路径
+    static var overrideDirectory: URL?
+
     private let fm = FileManager.default
 
     private init() {
@@ -104,6 +109,10 @@ final class ProjectStore {
     }
 
     var directory: URL {
+        if let override = ProjectStore.overrideDirectory { return override }
+        if let env = ProcessInfo.processInfo.environment["AIVA_PROJECT_DIR"], !env.isEmpty {
+            return URL(fileURLWithPath: env, isDirectory: true)
+        }
         let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         return base.appendingPathComponent("AIVideoAssistant/Projects", isDirectory: true)

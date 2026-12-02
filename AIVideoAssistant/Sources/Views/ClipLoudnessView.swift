@@ -11,6 +11,9 @@ struct ClipLoudnessView: View {
 
     private var plan: [ClipLoudness.Plan] { appState.clipLoudnessPlan }
 
+    /// 真正会动的那些（没声音的片段只是列出来给人看）
+    private var applicable: [ClipLoudness.Plan] { ClipLoudness.applicable(plan) }
+
     private var targetBinding: Binding<ClipLoudness.Target> {
         Binding(
             get: { appState.clipLoudnessTarget },
@@ -84,7 +87,7 @@ struct ClipLoudnessView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
 
-            Text("「最响的片段」只做相对校正，整体电平不动；选固定值则连整体一起拉过去")
+            Text("「最响的片段」只做相对校正，整体电平不动；选固定值则连整体一起拉过去。视频自带的声音一并计算")
                 .font(.system(size: 10))
                 .foregroundStyle(Theme.text3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -112,6 +115,7 @@ struct ClipLoudnessView: View {
             } else {
                 HStack {
                     Text("片段").font(.system(size: 10)).foregroundStyle(Theme.text3)
+                        .padding(.leading, 28)
                     Spacer()
                     Text("当前").font(.system(size: 10)).foregroundStyle(Theme.text3)
                         .frame(width: 76, alignment: .trailing)
@@ -125,28 +129,42 @@ struct ClipLoudnessView: View {
 
                 ForEach(plan) { row in
                     HStack(spacing: 6) {
-                        if row.hasEnvelope {
-                            Image(systemName: "waveform.path.ecg")
-                                .font(.system(size: 8))
-                                .foregroundStyle(Theme.accent)
-                                .help("这条有音量包络，整组关键帧会一起缩放")
+                        // 图标占固定宽度，有没有图标的行名字都对齐
+                        HStack(spacing: 2) {
+                            if row.isVideo {
+                                Image(systemName: "film")
+                                    .font(.system(size: 8))
+                                    .foregroundStyle(row.isSilent ? Theme.text3 : Theme.text2)
+                                    .help("视频片段自带的声音")
+                            }
+                            if row.hasEnvelope {
+                                Image(systemName: "waveform.path.ecg")
+                                    .font(.system(size: 8))
+                                    .foregroundStyle(Theme.accent)
+                                    .help("这条有音量包络，整组关键帧会一起缩放")
+                            }
                         }
+                        .frame(width: 22, alignment: .leading)
                         Text(row.name)
                             .font(.system(size: 11))
-                            .foregroundStyle(Theme.text)
+                            .foregroundStyle(row.isSilent ? Theme.text3 : Theme.text)
                             .lineLimit(1)
                         Spacer()
                         Text(ClipLoudness.loudnessText(row.integrated))
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(Theme.text2)
                             .frame(width: 76, alignment: .trailing)
-                        Text(ClipLoudness.gainText(row.gainDB))
+                        Text(row.isSilent ? "—" : ClipLoudness.gainText(row.gainDB))
                             .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(row.gainDB >= 0 ? Theme.accent : Theme.text2)
+                            .foregroundStyle(row.isSilent
+                                             ? Theme.text3
+                                             : (row.gainDB >= 0 ? Theme.accent : Theme.text2))
                             .frame(width: 62, alignment: .trailing)
                         Text(String(format: "%.0f%%", row.newVolume * 100))
                             .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(row.isClamped ? Theme.warning : Theme.text2)
+                            .foregroundStyle(row.isSilent
+                                             ? Theme.text3
+                                             : (row.isClamped ? Theme.warning : Theme.text2))
                             .frame(width: 52, alignment: .trailing)
                     }
                     .padding(.vertical, 4)
@@ -171,9 +189,10 @@ struct ClipLoudnessView: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Text(plan.isEmpty ? "" : "\(plan.count) 个片段")
+            Text(footerText)
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.text3)
+                .lineLimit(1)
             Spacer()
             Button("取消") { dismiss() }
                 .buttonStyle(SoftButtonStyle(height: 26))
@@ -184,9 +203,17 @@ struct ClipLoudnessView: View {
                     .font(.system(size: 11, weight: .medium))
             }
             .buttonStyle(PrimaryButtonStyle(height: 26))
-            .disabled(plan.isEmpty || appState.measuringClipLoudness)
+            .disabled(applicable.isEmpty || appState.measuringClipLoudness)
         }
         .padding(.horizontal, 14)
         .frame(height: 46)
+    }
+
+    private var footerText: String {
+        guard !applicable.isEmpty else { return "" }
+        let skipped = plan.count - applicable.count
+        return skipped > 0
+            ? "\(applicable.count) 个片段 · \(skipped) 个没声音已跳过"
+            : "\(applicable.count) 个片段"
     }
 }

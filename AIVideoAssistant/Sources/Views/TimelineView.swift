@@ -203,7 +203,7 @@ struct TimelineView: View {
                 appState.beginClipLoudnessAlign()
             } label: { Image(systemName: "waveform.badge.magnifyingglass") }
                 .buttonStyle(IconButtonStyle(size: 24))
-                .help("响度对齐：把选中的几段音频拉到同一响度")
+                .help("响度对齐：把选中的几段音频（含视频自带的声音）拉到同一响度")
 
             Button {
                 appState.removeSelectedItem()

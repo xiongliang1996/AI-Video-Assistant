@@ -1800,13 +1800,15 @@ final class AppState: ObservableObject {
 
     // MARK: - 片段响度对齐
 
-    /// 打开面板并开始测量。只处理选中的音频片段
+    /// 打开面板并开始测量。音频片段和带声音的视频片段都算
     func beginClipLoudnessAlign() {
         let targets = timeline.filter {
-            selectedItemIDs.contains($0.id) && $0.type == .audio && $0.assetURL != nil
+            selectedItemIDs.contains($0.id)
+                && ($0.type == .audio || $0.type == .video)
+                && $0.assetURL != nil
         }
         guard !targets.isEmpty else {
-            notify("先选中要处理的音频片段（可以多选）")
+            notify("先选中要处理的片段：音频或带声音的视频（可多选）")
             return
         }
         clipLoudnessPlan = []
@@ -1827,16 +1829,20 @@ final class AppState: ObservableObject {
                     name: item.name,
                     integrated: result?.integrated ?? -.infinity,
                     currentVolume: item.properties.volume,
-                    hasEnvelope: !item.properties.keyframes(for: .volume).isEmpty
+                    hasEnvelope: !item.properties.keyframes(for: .volume).isEmpty,
+                    isVideo: item.type == .video
                 ))
             }
             clipLoudnessSamples = samples
             clipLoudnessPlan = ClipLoudness.plan(samples: samples, target: clipLoudnessTarget)
             measuringClipLoudness = false
+            let silent = samples.filter { !$0.integrated.isFinite }.count
             if samples.isEmpty {
                 notify("这些片段都读不出音频")
-            } else if clipLoudnessPlan.isEmpty {
-                notify("测出来全是静音，没有可对齐的")
+            } else if silent == samples.count {
+                notify("选中的片段都没有声音，没有可对齐的")
+            } else if silent > 0 {
+                notify("\(silent) 个片段没有声音，已跳过")
             }
         }
     }
@@ -1850,16 +1856,17 @@ final class AppState: ObservableObject {
     /// 把方案应用到时间线。整批算一步撤销
     @discardableResult
     func applyClipLoudnessPlan() -> Int {
-        guard !clipLoudnessPlan.isEmpty else { return 0 }
+        let targets = ClipLoudness.applicable(clipLoudnessPlan)
+        guard !targets.isEmpty else { return 0 }
         beginEdit()
         var items = timeline
-        for plan in clipLoudnessPlan {
+        for plan in targets {
             guard let index = items.firstIndex(where: { $0.id == plan.itemID }) else { continue }
             ClipLoudness.apply(plan, to: &items[index])
         }
         timeline = items
-        let count = clipLoudnessPlan.count
-        let clamped = clipLoudnessPlan.filter(\.isClamped).count
+        let count = targets.count
+        let clamped = targets.filter(\.isClamped).count
         showingClipLoudness = false
         if clamped > 0 {
             notify("已对齐 \(count) 个片段 · 其中 \(clamped) 个顶到音量上限")
