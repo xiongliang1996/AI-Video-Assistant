@@ -36,6 +36,8 @@ enum ClipLoudness {
         var hasEnvelope: Bool
         /// 是不是视频片段自带的声音（只影响界面上的图标）
         var isVideo: Bool = false
+        /// 源片段的真峰值（dBFS，0 为满刻度）。没测到是 -infinity
+        var peakDBFS: Double = -.infinity
     }
 
     /// 目标响度
@@ -60,9 +62,18 @@ enum ClipLoudness {
         var lostDB: Double
         var hasEnvelope: Bool
         var isVideo: Bool = false
+        /// 源片段的真峰值（dBFS）
+        var peakDBFS: Double = -.infinity
+        /// 提完之后的峰值（dBFS）。包络只会压低，所以这是上界
+        var predictedPeakDBFS: Double = -.infinity
 
         var isClamped: Bool { lostDB > 0.05 }
         var isSilent: Bool { !integrated.isFinite }
+
+        /// 提完会顶穿真峰值上限，混音时可能削波
+        var exceedsPeak: Bool {
+            predictedPeakDBFS.isFinite && predictedPeakDBFS > AudioMastering.peakCeiling
+        }
     }
 
     /// 音量上限，和 `CompositionBuilder.applyVolume` 的 clamp 保持一致
@@ -104,6 +115,10 @@ enum ClipLoudness {
             let actualDB = sample.currentVolume > 0.0001
                 ? 20 * log10(max(clamped, 0.0001) / sample.currentVolume)
                 : 0
+            // 峰值跟着实际增益一起涨。包络只会往下压，所以这个值偏保守（上界）
+            let predictedPeak = sample.peakDBFS.isFinite
+                ? sample.peakDBFS + actualDB
+                : -.infinity
             return Plan(itemID: sample.itemID,
                         name: sample.name,
                         integrated: sample.integrated,
@@ -111,7 +126,9 @@ enum ClipLoudness {
                         newVolume: clamped,
                         lostDB: max(0, rawGainDB - actualDB),
                         hasEnvelope: sample.hasEnvelope,
-                        isVideo: sample.isVideo)
+                        isVideo: sample.isVideo,
+                        peakDBFS: sample.peakDBFS,
+                        predictedPeakDBFS: predictedPeak)
         }
     }
 
@@ -209,5 +226,12 @@ enum ClipLoudness {
     static func gainText(_ value: Double) -> String {
         let sign = value >= 0.005 ? "+" : (value <= -0.005 ? "−" : "")
         return String(format: "%@%.1f dB", sign, abs(value))
+    }
+
+    /// 文案：−1.2 / +0.4 / —（单位在表头里）
+    static func peakText(_ value: Double) -> String {
+        guard value.isFinite else { return "—" }
+        let text = String(format: "%.1f", value)
+        return text.replacingOccurrences(of: "-", with: "−")
     }
 }

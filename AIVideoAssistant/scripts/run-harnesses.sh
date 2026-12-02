@@ -11,7 +11,8 @@
 #
 # 环境变量:
 #   JOBS=3        同时编译几个套件（默认 2。编译是 CPU 密集的，开太多反而慢）
-#   TIMEOUT=300   单个套件的超时秒数
+#   TIMEOUT=600   单个套件的超时秒数（onboard 单独跑约 2 分钟，
+#                 四路并行时会被别的套件抢资源拖到 4 分钟以上）
 #
 # 为什么每套都要重编一遍全部 Sources：
 #   这些 harness 是「Sources + 一个 main.swift」一起喂给 swiftc 的，跟 app 在同一个
@@ -29,7 +30,7 @@ cd "$ROOT"
 
 OUT="${AIVA_HARNESS_OUT:-/tmp/aiva-harness}"
 JOBS="${JOBS:-2}"
-TIMEOUT="${TIMEOUT:-300}"
+TIMEOUT="${TIMEOUT:-600}"
 
 MODE="checks"
 DO_BUILD=1
@@ -177,7 +178,7 @@ FAILED=()
 TOTAL=0
 for s in "${SUITES[@]}"; do
   if [ ! -x "$OUT/bin/$s" ]; then
-    echo "  SKIP $s（没有编出来）"
+    echo "  SKIP ${s}（没有编出来）"
     FAILED+=("$s")
     continue
   fi

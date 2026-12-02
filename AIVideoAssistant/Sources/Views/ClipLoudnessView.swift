@@ -37,7 +37,8 @@ struct ClipLoudnessView: View {
             divider
             footer
         }
-        .frame(width: 470, height: 380)
+        // 多一列「峰值 dBFS」，470 放不下完整的片段名
+        .frame(width: 500, height: 396)
         .background(Theme.panel)
     }
 
@@ -118,11 +119,13 @@ struct ClipLoudnessView: View {
                         .padding(.leading, 28)
                     Spacer()
                     Text("当前").font(.system(size: 10)).foregroundStyle(Theme.text3)
-                        .frame(width: 76, alignment: .trailing)
-                    Text("增益").font(.system(size: 10)).foregroundStyle(Theme.text3)
+                        .frame(width: 72, alignment: .trailing)
+                    Text("峰值 dBFS").font(.system(size: 10)).foregroundStyle(Theme.text3)
                         .frame(width: 62, alignment: .trailing)
+                    Text("增益").font(.system(size: 10)).foregroundStyle(Theme.text3)
+                        .frame(width: 58, alignment: .trailing)
                     Text("音量").font(.system(size: 10)).foregroundStyle(Theme.text3)
-                        .frame(width: 52, alignment: .trailing)
+                        .frame(width: 46, alignment: .trailing)
                 }
                 .padding(.top, 10)
                 .padding(.bottom, 4)
@@ -153,21 +156,42 @@ struct ClipLoudnessView: View {
                         Text(ClipLoudness.loudnessText(row.integrated))
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(Theme.text2)
-                            .frame(width: 76, alignment: .trailing)
+                            .frame(width: 72, alignment: .trailing)
+                        Text(ClipLoudness.peakText(row.predictedPeakDBFS))
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(row.isSilent
+                                             ? Theme.text3
+                                             : (row.exceedsPeak ? Theme.warning : Theme.text2))
+                            .frame(width: 62, alignment: .trailing)
+                            .help(row.exceedsPeak
+                                  ? "提完会超过 −1 dBFS，混音时可能削波"
+                                  : "提完之后的真峰值")
                         Text(row.isSilent ? "—" : ClipLoudness.gainText(row.gainDB))
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(row.isSilent
                                              ? Theme.text3
                                              : (row.gainDB >= 0 ? Theme.accent : Theme.text2))
-                            .frame(width: 62, alignment: .trailing)
+                            .frame(width: 58, alignment: .trailing)
                         Text(String(format: "%.0f%%", row.newVolume * 100))
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(row.isSilent
                                              ? Theme.text3
                                              : (row.isClamped ? Theme.warning : Theme.text2))
-                            .frame(width: 52, alignment: .trailing)
+                            .frame(width: 46, alignment: .trailing)
                     }
                     .padding(.vertical, 4)
+
+                    if row.exceedsPeak {
+                        HStack(spacing: 4) {
+                            Image(systemName: "waveform.badge.exclamationmark")
+                                .font(.system(size: 8))
+                            Text("提完峰值到 \(ClipLoudness.peakText(row.predictedPeakDBFS)) dBFS，混音时可能削波")
+                                .font(.system(size: 9.5))
+                        }
+                        .foregroundStyle(Theme.warning)
+                        .padding(.leading, 14)
+                        .padding(.bottom, 2)
+                    }
 
                     if row.isClamped {
                         HStack(spacing: 4) {

@@ -1830,7 +1830,8 @@ final class AppState: ObservableObject {
                     integrated: result?.integrated ?? -.infinity,
                     currentVolume: item.properties.volume,
                     hasEnvelope: !item.properties.keyframes(for: .volume).isEmpty,
-                    isVideo: item.type == .video
+                    isVideo: item.type == .video,
+                    peakDBFS: result?.truePeak ?? -.infinity
                 ))
             }
             clipLoudnessSamples = samples

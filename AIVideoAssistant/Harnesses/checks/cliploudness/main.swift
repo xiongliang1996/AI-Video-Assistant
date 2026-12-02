@@ -17,9 +17,11 @@ let tmp = "/tmp/aiva-pip/cliploudness"
 try? FileManager.default.createDirectory(atPath: tmp, withIntermediateDirectories: true)
 
 func sample(_ name: String, lufs: Double, volume: Double = 1.0,
-            envelope: Bool = false, video: Bool = false) -> ClipLoudness.Sample {
+            envelope: Bool = false, video: Bool = false,
+            peak: Double = -.infinity) -> ClipLoudness.Sample {
     ClipLoudness.Sample(itemID: UUID(), name: name, integrated: lufs,
-                        currentVolume: volume, hasEnvelope: envelope, isVideo: video)
+                        currentVolume: volume, hasEnvelope: envelope, isVideo: video,
+                        peakDBFS: peak)
 }
 
 // ─────────────────────────────────────────────
@@ -134,6 +136,81 @@ do {
     ClipLoudness.apply(noop, to: &item)
     check(near(item.properties.volume, 0.7, 0.001), "静音方案不改音量",
           "\(item.properties.volume)")
+}
+
+// ─────────────────────────────────────────────
+print("\n【3c】提完的峰值预测")
+// ─────────────────────────────────────────────
+do {
+    // 峰值跟着实际增益走
+    let plan = ClipLoudness.plan(samples: [sample("A", lufs: -20, peak: -6),
+                                           sample("B", lufs: -23, peak: -9)],
+                                target: .loudest)
+    if let b = plan.first(where: { $0.name == "B" }) {
+        check(near(b.peakDBFS, -9, 0.01), "源峰值透传", "\(b.peakDBFS)")
+        check(near(b.predictedPeakDBFS, -6, 0.02), "补 3 dB 后峰值 −9 → −6",
+              "\(b.predictedPeakDBFS)")
+        check(!b.exceedsPeak, "−6 dBFS 不触发削波警告")
+    } else {
+        check(false, "找到 B")
+    }
+
+    // 提穿了就要报警（音量给低一点，别让 200% 上限先把增益截掉）
+    // −12 + 16 = +4 dBFS，比 −1 dBFS 的余量高出 5 dB
+    let hot = ClipLoudness.plan(samples: [sample("响", lufs: -10, peak: -6),
+                                          sample("轻", lufs: -26, volume: 0.3, peak: -12)],
+                                target: .loudest)
+    if let quiet = hot.first(where: { $0.name == "轻" }) {
+        check(near(quiet.gainDB, 16, 0.01), "想要 16 dB", "\(quiet.gainDB)")
+        check(near(quiet.predictedPeakDBFS, 4, 0.02), "补 16 dB 后 −12 → +4",
+              "\(quiet.predictedPeakDBFS)")
+        check(quiet.exceedsPeak, "+4 dBFS 顶穿 −1，报警")
+    } else {
+        check(false, "找到「轻」")
+    }
+
+    // 差一点点不报：−20 + 16 = −4，还有 3 dB 余量
+    let safe = ClipLoudness.plan(samples: [sample("响", lufs: -10, peak: -6),
+                                           sample("轻", lufs: -26, volume: 0.3, peak: -20)],
+                                 target: .loudest)
+    if let q = safe.first(where: { $0.name == "轻" }) {
+        check(!q.exceedsPeak, "−4 dBFS 还有余量，不报",
+              String(format: "%.1f", q.predictedPeakDBFS))
+    } else {
+        check(false, "找到「轻」（安全组）")
+    }
+
+    // 关键：增益被 200% 音量上限截掉时，峰值要按**实际**增益算，
+    // 不能按「想要的增益」算，否则会误报
+    let capped = ClipLoudness.plan(samples: [sample("很响", lufs: -8, peak: -4),
+                                             sample("很轻", lufs: -20, peak: -10)],
+                                   target: .loudest)
+    if let q = capped.first(where: { $0.name == "很轻" }) {
+        check(near(q.gainDB, 12, 0.01), "想要 12 dB", "\(q.gainDB)")
+        check(near(q.lostDB, 5.98, 0.1), "被上限截掉约 6 dB", "\(q.lostDB)")
+        // 实际只涨 6.02 dB：−10 + 6.02 = −3.98
+        check(near(q.predictedPeakDBFS, -3.98, 0.05), "峰值按实际增益算",
+              "\(q.predictedPeakDBFS)")
+        check(!q.exceedsPeak, "按想要的 12 dB 算会误报，按实际算不该报")
+    } else {
+        check(false, "找到「很轻」")
+    }
+
+    // 静音片段没有峰值
+    let silent = ClipLoudness.plan(samples: [sample("静", lufs: -.infinity),
+                                             sample("正常", lufs: -20, peak: -6)],
+                                   target: .loudest)
+    if let s = silent.first(where: { $0.name == "静" }) {
+        check(!s.exceedsPeak, "静音片段不报削波")
+        check(!s.predictedPeakDBFS.isFinite, "静音片段峰值不是有限值")
+    } else {
+        check(false, "找到静音那行")
+    }
+
+    // 文案
+    check(ClipLoudness.peakText(-1.2) == "−1.2", "负峰值用 U+2212", ClipLoudness.peakText(-1.2))
+    check(ClipLoudness.peakText(0.4) == "0.4", "正峰值不带 +", ClipLoudness.peakText(0.4))
+    check(ClipLoudness.peakText(-.infinity) == "—", "没测到显示 —")
 }
 
 // ─────────────────────────────────────────────

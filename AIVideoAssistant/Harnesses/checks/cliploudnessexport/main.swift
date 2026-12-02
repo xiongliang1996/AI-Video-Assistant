@@ -243,6 +243,13 @@ for row in plan {
 if let quiet = plan.first(where: { $0.name == "录音 B" }) {
     check(near(quiet.gainDB, 6.02, 0.6), "B 补约 6 dB", String(format: "%.2f", quiet.gainDB))
     check(!quiet.isClamped, "6 dB 不顶上限")
+    // 峰值：0.25 幅度的正弦真峰值约 −12 dBFS，补 6 dB 后约 −6
+    check(quiet.peakDBFS.isFinite, "测到了源峰值", String(format: "%.1f", quiet.peakDBFS))
+    check(near(quiet.predictedPeakDBFS, quiet.peakDBFS + quiet.gainDB, 0.05),
+          "提完峰值 = 源峰值 + 增益",
+          String(format: "%.1f + %.1f = %.1f", quiet.peakDBFS, quiet.gainDB,
+                 quiet.predictedPeakDBFS))
+    check(!quiet.exceedsPeak, "补完还在 −1 dBFS 以下，不报削波")
 } else {
     check(false, "找到录音 B 的方案")
 }

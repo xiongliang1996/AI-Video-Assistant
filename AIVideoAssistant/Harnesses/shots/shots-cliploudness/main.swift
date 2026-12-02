@@ -55,7 +55,8 @@ func makeVoice(_ name: String, amplitude: Double) -> URL {
     return url
 }
 
-let loudURL = makeVoice("voice-loud", amplitude: 0.42)
+// A 故意录得很顶：对齐到最响时它增益是 0，但峰值本身已经超过 −1 dBFS
+let loudURL = makeVoice("voice-loud", amplitude: 0.95)
 let midURL = makeVoice("voice-mid", amplitude: 0.21)
 let quietURL = makeVoice("voice-quiet", amplitude: 0.026)
 
@@ -206,22 +207,23 @@ await MainActor.run {
     let state = AppState.shared
     print("方案条数：\(state.clipLoudnessPlan.count)")
     for row in state.clipLoudnessPlan {
-        print(String(format: "    %@ %@ %.1f LUFS → %+.1f dB · 音量 %.0f%% · 缺 %.1f dB%@",
+        print(String(format: "    %@ %@ %.1f LUFS · 峰值 %.1f → %.1f dBFS · %+.1f dB · 音量 %.0f%%%@",
                      row.isVideo ? "[视频]" : "[音频]", row.name, row.integrated,
-                     row.gainDB, row.newVolume * 100, row.lostDB,
-                     row.isSilent ? " · 静音" : ""))
+                     row.peakDBFS, row.predictedPeakDBFS,
+                     row.gainDB, row.newVolume * 100,
+                     row.isSilent ? " · 静音" : (row.exceedsPeak ? " · 会削波" : "")))
     }
 
     // ① 对齐到最响的片段：最轻的那条会顶到 200% 上限
     state.showingClipLoudness = true
     render(ClipLoudnessView().environmentObject(state),
-           size: NSSize(width: 470, height: 380),
+           size: NSSize(width: 500, height: 396),
            path: "\(dir)/panel-loudest.png", title: "响度对齐 · 对齐到最响")
 
     // ② 切到 −14 LUFS：全部往下压
     state.updateClipLoudnessTarget(.fixed(-14))
     render(ClipLoudnessView().environmentObject(state),
-           size: NSSize(width: 470, height: 380),
+           size: NSSize(width: 500, height: 396),
            path: "\(dir)/panel-fixed14.png", title: "响度对齐 · 固定 −14 LUFS")
 
     // ③ 时间线上那个新按钮

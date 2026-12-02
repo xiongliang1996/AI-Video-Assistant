@@ -6,6 +6,14 @@
 import SwiftUI
 import AppKit
 
+/// 量当前页签的内容高度：sheet 按内容自适应，不再写死一个装不下的高度
+private struct SettingsPaneHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.dismiss) private var dismiss
@@ -21,6 +29,8 @@ struct SettingsView: View {
     /// 响度测量的结果（只在本次设置窗口里有效，不落盘）
     @State private var loudnessProbe: LoudnessMeter.Result?
     @State private var probing = false
+    /// 当前页签量出来的内容高度
+    @State private var paneHeight: CGFloat = 0
 
     /// initialTab 只用于预览 / 截图验证
     init(initialTab: Int = 0) {
@@ -51,18 +61,41 @@ struct SettingsView: View {
                         }
                     }
                     .padding(16)
+                    .background(
+                        GeometryReader { proxy in
+                            Color.clear.preference(key: SettingsPaneHeightKey.self,
+                                                   value: proxy.size.height)
+                        }
+                    )
                 }
+                .onPreferenceChange(SettingsPaneHeightKey.self) { paneHeight = $0 }
                 Rectangle().fill(Theme.line).frame(height: 1)
                 footer
             }
         }
-        // 导出页有均衡、降噪（含噪声取样）、压缩、响度四栏。滑杆两两并排之后
-        // 整页刚好放得下 1000 高；更小的屏幕内容区仍然可以滚
-        .frame(width: 648, height: 1000)
+        // 宽度固定（侧栏 158 + 内容 489），高度跟着当前页签的内容走。
+        // 原来写死 1000 高，比很多屏幕都高：系统会把 sheet 压到屏幕高度，
+        // 内容跟着被挤；短页签（OpenAI）又在下面留一大片空白。
+        // 用 idealHeight 而不是 height：sheet 被父窗口压矮时还能缩，
+        // 多出来的内容交给 ScrollView —— 写死高度会把底部按钮切掉
+        .frame(width: 648)
+        .frame(minHeight: 320, idealHeight: sheetHeight)
         .background(Theme.panel)
         .onAppear { draft = appState.aiConfig }
         // 面板一关就停试听，别留一段声音在后台放着
         .onDisappear { appState.stopAudition() }
+    }
+
+    /// 头 44 + 两条分隔线 + 底 50
+    private let chromeHeight: CGFloat = 96
+
+    private var sheetHeight: CGFloat {
+        // 第一帧还没量到高度，先给一个不高不低的默认值，避免闪一下
+        let content = paneHeight > 1 ? paneHeight : 320
+        let wanted = chromeHeight + content
+        // 屏幕放不下就得滚 —— 这是原来那个 1000 高最致命的地方
+        let available = (NSScreen.main?.visibleFrame.height ?? 900) - 60
+        return min(max(wanted, 320), max(available, 320))
     }
 
     private var nav: some View {
@@ -790,10 +823,13 @@ struct SettingsView: View {
 
     private func note(_ text: String, icon: String) -> some View {
         HStack(spacing: 4) {
+            // fixedSize：HStack 空间紧的时候 Image 会被压成一条竖线
             Image(systemName: icon)
                 .font(.system(size: 9.5))
+                .fixedSize()
             Text(text)
                 .font(.system(size: 10.5))
+                .fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(Theme.text3)
     }
